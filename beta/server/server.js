@@ -3,13 +3,15 @@ import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import fs from "node:fs";
+import crypto from "node:crypto";
 import Database from "better-sqlite3";
 import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const port = Number(process.env.PORT || 3000);
-const databasePath = process.env.DATABASE_PATH || path.join(root, "..", "data", "app.sqlite");
+const defaultDatabasePath = path.join(root, "..", "data", "app.sqlite");
+let databasePath = process.env.DATABASE_PATH || defaultDatabasePath;
 const jwtSecret = process.env.JWT_SECRET || (process.env.NODE_ENV === "production" ? "" : "local-development-only-secret");
 const aiProviders = [
   { name: "primary", url: process.env.AI_PROVIDER_PRIMARY_URL, model: process.env.AI_MODEL_PRIMARY || "llama3.2:3b" },
@@ -21,7 +23,19 @@ const aiMaxOutputChars = Math.min(Math.max(Number(process.env.AI_MAX_OUTPUT_CHAR
 const urgentRiskPattern = /(matar|suicid|me machucar|autoagress|não estou seguro|nao estou seguro|violên|violênc|abuso|intoxica|não consigo me manter seguro|nao consigo me manter seguro)/i;
 
 if (!jwtSecret) throw new Error("JWT_SECRET is required");
-fs.mkdirSync(path.dirname(databasePath), { recursive: true });
+
+try {
+  fs.mkdirSync(path.dirname(databasePath), { recursive: true });
+} catch (error) {
+  if (error.code === "EACCES" || error.code === "EPERM") {
+    console.warn(`Sem permissão para criar diretório em "${databasePath}". Usando caminho local padrão.`);
+    databasePath = defaultDatabasePath;
+    fs.mkdirSync(path.dirname(databasePath), { recursive: true });
+  } else {
+    throw error;
+  }
+}
+
 const db = new Database(databasePath);
 db.pragma("journal_mode = WAL");
 db.exec(`
@@ -165,7 +179,7 @@ const seedLocalCatalog = () => {
 const listEntity = (table, sort, limit, publicOnly = false) => {
   const descending = sort?.startsWith("-");
   const field = (descending ? sort.slice(1) : sort) || "created_date";
-  const allowed = ["name", "created_date", "total_points"];
+  const allowed = ["name", "created_date", "updated_date", "total_points"];
   const column = allowed.includes(field) ? field : "created_date";
   const where = publicOnly && table === "blog_posts" ? "WHERE status = 'published'" : "";
   const rows = db.prepare(`SELECT * FROM ${table} ${where} ORDER BY ${column} ${descending ? "DESC" : "ASC"} LIMIT ?`).all(Math.min(Number(limit) || 50, 100));
@@ -176,10 +190,10 @@ const server = http.createServer(async (request, response) => {
   const url = new URL(request.url, `http://${request.headers.host}`);
   try {
     if (url.pathname === "/api/health") return json(response, 200, { ok: true });
-        if (url.pathname === "/api/beta/burnout-sources" && request.method === "GET") {
-          const sourcePath = path.join(root, "..", "base", "seed", "burnoutSources.json");
-          return json(response, 200, JSON.parse(fs.readFileSync(sourcePath, "utf8")));
-        }
+    if (url.pathname === "/api/beta/burnout-sources" && request.method === "GET") {
+      const sourcePath = path.join(root, "..", "base", "seed", "burnoutSources.json");
+      return json(response, 200, JSON.parse(fs.readFileSync(sourcePath, "utf8")));
+    }
     if (url.pathname === "/api/beta/support" && request.method === "POST") {
       const input = await body(request);
       const message = String(input.message || "").trim();
